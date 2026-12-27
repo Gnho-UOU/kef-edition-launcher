@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="volume_service">음량 버튼을 받아 KEF 스피커의 음량을 숫자로 보여 줍니다. 다른 버튼은 그대로 넘기며, 화면 내용은 읽지 않습니다.</string>
+</resources>

@@ -1,0 +1,175 @@
+package dev.home.kefedition
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+// Pure logic only: no Android imports, so the JVM tests can run it.
+
+class Slot(val from: Int, val lines: List<String>)
+
+class Greetings(
+    val name: String,
+    private val slots: List<Slot>,
+    private val weekendHours: IntRange,
+    private val weekend: List<String>,
+) {
+    fun slotStart(hour: Int) = slots.last { it.from <= hour }.from
+
+    fun pick(hour: Int, isWeekend: Boolean, previous: String?, random: Random = Random): String {
+        val lines = slots.last { it.from <= hour }.lines +
+            if (isWeekend && hour in weekendHours) weekend else emptyList()
+        return lines.filter { it != previous }.ifEmpty { lines }.random(random)
+    }
+}
+
+enum class Light { MORNING, DAY, EVENING, NIGHT }
+
+fun lightFor(hour: Int) = when (hour) {
+    in 6..10 -> Light.MORNING
+    in 11..17 -> Light.DAY
+    in 18..20 -> Light.EVENING
+    else -> Light.NIGHT
+}
+
+enum class Sky(val text: String) {
+    CLEAR("맑음"), PARTLY("구름 조금"), CLOUDY("흐림"), FOG("안개"),
+    DRIZZLE("이슬비"), RAIN("비"), SNOW("눈"), THUNDER("천둥번개")
+}
+
+/** WMO weather codes, as Open-Meteo returns them. */
+fun skyOf(code: Int) = when (code) {
+    0, 1 -> Sky.CLEAR
+    2 -> Sky.PARTLY
+    45, 48 -> Sky.FOG
+    in 51..57 -> Sky.DRIZZLE
+    in 61..67, in 80..82 -> Sky.RAIN
+    in 71..77, 85, 86 -> Sky.SNOW
+    in 95..99 -> Sky.THUNDER
+    else -> Sky.CLOUDY
+}
+
+/**
+ * Where a point on the front of the driver appears on the 1920x1080 screen, seen by the camera of mockup/driver.html.
+ * The driver's own edge is at radius 1.035, the thin line around it at 1.21. Degrees run counter-clockwise from the right.
+ */
+fun driverPoint(radius: Double, degrees: Double, height: Double = .08): Pair<Float, Float> {
+    val n = sqrt(.6 * .6 + .16 * .16 + 1)
+    val dx = .6 / n; val dy = .16 / n; val dz = 1 / n // from the driver to the camera
+    val flat = sqrt(dx * dx + dz * dz)
+    val x = radius * cos(degrees * PI / 180) - 7 * dx
+    val y = radius * sin(degrees * PI / 180) - 7 * dy
+    val z = height - 7 * dz
+    val scale = 7 / 2.78 * 1080 / -(x * dx + y * dy + z * dz)
+    val right = (x * dz - z * dx) / flat
+    val up = (y * flat * flat - dy * (x * dx + z * dz)) / flat
+    return (1920 * .65 + right * scale).toFloat() to (1080 * .388 - up * scale).toFloat()
+}
+
+private val GUESTS = Regex("""\s*[(\[](with|feat\.?|ft\.?)\s[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+
+/** Without "(with ...)" and "(feat. ...)": the artist line already names them. */
+fun shortTitle(s: String) = s.replace(GUESTS, "").trim().ifEmpty { s }
+
+fun minutes(ms: Long) = (ms / 1000).let { s ->
+    if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
+}
+
+/** The way of the cone: 1 is all the way out. A beat throws it out and it swings back past its rest, loud music or quiet. */
+class Pulse {
+    private var low = 0f
+    private var high = 0f
+    private var goal = 0f
+    private var speed = 0f
+    private var at = 0f
+
+    /** Thirty times a second. */
+    fun hear(level: Float) {
+        low += (level - low) * if (level < low) .3f else .012f
+        high += (level - high) * if (level > high) .4f else .012f
+        val now = ((level - low) / (high - low).coerceAtLeast(.02f)).coerceIn(0f, 1f)
+        goal = maxOf(now * now, goal * .45f)
+    }
+
+    /** Sixty times a second. */
+    fun move(): Float {
+        speed += (goal - at) * .16f - speed * .28f
+        at += speed
+        return at
+    }
+}
+
+private fun step(a: Float, b: Float, v: Float): Float {
+    val x = ((v - a) / (b - a)).coerceIn(0f, 1f)
+    return x * x * (3 - 2 * x)
+}
+
+/**
+ * Finds the logo in an app banner and returns it as a copper picture on a transparent ground,
+ * or null when the banner has no clean logo shape (a photo, for example).
+ */
+fun copperLogo(src: IntArray, w: Int, h: Int): IntArray? {
+    fun a(i: Int) = src[i] ushr 24
+    fun r(i: Int) = src[i] shr 16 and 255
+    fun g(i: Int) = src[i] shr 8 and 255
+    fun b(i: Int) = src[i] and 255
+
+    val m = max(2, h * 6 / 100)
+    val edge = ArrayList<Int>()
+    for (x in m until w - m step 3) { edge += m * w + x; edge += (h - 1 - m) * w + x }
+    for (y in m until h - m step 3) { edge += y * w + m; edge += y * w + w - 1 - m }
+    fun median(f: (Int) -> Int) = edge.map(f).sorted()[edge.size / 2]
+    val br = median(::r); val bg = median(::g); val bb = median(::b)
+    fun dist(i: Int) = max(abs(r(i) - br), max(abs(g(i) - bg), abs(b(i) - bb)))
+
+    val inside = { i: Int -> i % w in m until w - m && i / w in m until h - m }
+    val clearEdge = edge.count { a(it) < 32 } > edge.size * 9 / 10
+    val flatEdge = edge.count { dist(it) < 20 } > edge.size * 9 / 10
+    val alpha: (Int) -> Float = when {
+        clearEdge -> { i -> a(i) / 255f }
+        flatEdge -> {
+            var top = 0
+            for (i in src.indices) if (inside(i)) top = max(top, dist(i))
+            if (top < 40) return null
+            { i -> step(.15f, .62f, dist(i) / top.toFloat()) }
+        }
+        // Coloured gradient: guess the ground at each point from the left and right ends of its row.
+        else -> {
+            val rel = IntArray(src.size) { i ->
+                val row = i / w * w; val x = i % w
+                fun off(c: (Int) -> Int) = abs(c(i) - (c(row + m) * (w - 1 - x) + c(row + w - 1 - m) * x) / (w - 1))
+                if (inside(i)) max(off(::r), max(off(::g), off(::b))) else 0
+            }
+            val top = rel.max()
+            if (top < 60 || rel.count { it < top * .2f } < src.size / 2) return null // a photo has no clean ground
+            { i -> max(step(.62f, .92f, min(r(i), min(g(i), b(i))) / 255f), step(.32f, .66f, rel[i] / top.toFloat())) }
+        }
+    }
+
+    var covered = 0f
+    val out = IntArray(src.size) { i ->
+        val v = if (inside(i)) alpha(i) else 0f
+        covered += v
+        val t = ((i % w) / w.toFloat() + (i / w) / h.toFloat()) / 2
+        ((v * 232).toInt() shl 24) or ((246 - 62 * t).toInt() shl 16) or
+            ((207 - 86 * t).toInt() shl 8) or (174 - 92 * t).toInt()
+    }
+    return out.takeIf { covered / src.size in .01f..0.5f }
+}
+
+class ConeLight(val at: FloatArray, val alpha: FloatArray)
+
+/** The light on the volume driver for a volume of 0 to 1, as stops around the circle, with a soft edge at both ends. */
+fun coneLight(volume: Float): ConeLight {
+    val soft = .055f
+    val end = volume * (1 + soft) // so that the soft edge has passed the bottom at full volume
+    val start = minOf(.035f, end / 2)
+    val seam = ((end - 1) / soft).coerceIn(0f, 1f)
+    val full = (end - soft).coerceIn(start, 1f)
+    return ConeLight(floatArrayOf(0f, start, full, maxOf(full, minOf(end, 1f)), 1f), floatArrayOf(seam, 1f, 1f, seam, seam))
+}
