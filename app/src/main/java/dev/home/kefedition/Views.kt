@@ -73,11 +73,13 @@ fun textPaint(fonts: Fonts, weight: Int, size: Float, color: Int, spacing: Float
 fun copper(t: Float) =
     (0xFF shl 24) or ((190 + 50 * t).toInt() shl 16) or ((128 + 67 * t).toInt() shl 8) or (90 + 68 * t).toInt()
 
-private fun ringPaint(width: Float, w: Float, h: Float) = Paint(FILTERED).apply {
+private fun ringPaint(width: Float, w: Float, h: Float) = ringPaint(width, 0f, 0f, w, h)
+
+fun ringPaint(width: Float, left: Float, top: Float, right: Float, bottom: Float) = Paint(FILTERED).apply {
     style = Paint.Style.STROKE
     strokeWidth = width
     shader = LinearGradient(
-        0f, 0f, w, h,
+        left, top, right, bottom,
         intArrayOf(0xFFFFE3CB.toInt(), 0xFFC98A5E.toInt(), 0xFF8F5735.toInt(), COPPER_LIGHT),
         floatArrayOf(0f, .38f, .62f, 1f), Shader.TileMode.CLAMP
     )

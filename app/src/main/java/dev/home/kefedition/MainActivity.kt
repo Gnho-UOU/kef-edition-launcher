@@ -59,6 +59,7 @@ class MainActivity : Activity() {
     private lateinit var songText: SongView
     private lateinit var cone: ConeView
     private lateinit var played: PlayedView
+    private lateinit var buttons: SongButtons
     private lateinit var dock: FrameLayout
     private lateinit var status: FrameLayout
     private lateinit var wifi: PillView
@@ -76,6 +77,8 @@ class MainActivity : Activity() {
     private val songs by lazy { SongSource(this) { onSong() } }
     private var song: Song? = null
     private var songMove: ValueAnimator? = null
+    private var restMove: ValueAnimator? = null
+    private var restTo = 0f
     private var coverRun = 0
     private var coverArt: Bitmap? = null // what the cone shows now, and in which light
     private var coverLight: Light? = null
@@ -123,6 +126,10 @@ class MainActivity : Activity() {
         song = songs.song()
         placeSong(if (song == null) 0f else 1f) // no change of places in sight
         song?.let(songText::show)
+        offerButtons()
+        restMove?.cancel()
+        restTo = if (song?.playing == false) 1f else 0f
+        placeRest(restTo)
         onSecond.run()
         onNeedle.run()
         greetingSlot = -1 // a new greeting each time the home screen comes back
@@ -204,6 +211,12 @@ class MainActivity : Activity() {
         songText = SongView(this, fonts)
         cone = ConeView(this)
         played = PlayedView(this)
+        buttons = SongButtons(this, fonts).apply {
+            id = View.generateViewId()
+            isFocusable = false
+            onSkip = songs::skip
+            setOnClickListener { if (playing) songs.pause() else songs.play() }
+        }
         dock = FrameLayout(this).apply { clipChildren = false }
         status = FrameLayout(this).apply {
             clipChildren = false
@@ -213,6 +226,7 @@ class MainActivity : Activity() {
         home.clipChildren = false
         home.addView(cone, ConeView.AREA.run { FrameLayout.LayoutParams(width(), height()).also { it.leftMargin = left; it.topMargin = top } })
         home.addView(played, FrameLayout.LayoutParams(PlayedView.W, PlayedView.H).apply { leftMargin = PlayedView.LEFT; topMargin = PlayedView.TOP })
+        home.addView(buttons, FrameLayout.LayoutParams(SongButtons.W, SongButtons.H).apply { leftMargin = SongButtons.LEFT })
         home.addView(songText, FrameLayout.LayoutParams(SongView.W, SongView.H).apply { topMargin = SongView.TOP })
         home.addView(lead, FrameLayout.LayoutParams(1000, 420).apply { topMargin = LeadView.TOP })
         home.addView(volume, FrameLayout.LayoutParams(VolumeView.W, VolumeView.H).apply {
@@ -232,7 +246,10 @@ class MainActivity : Activity() {
             contentDescription = "설정"
             setOnClickListener { open(Intent(Settings.ACTION_SETTINGS)) }
         }
+        wifi.id = View.generateViewId()
+        buttons.nextFocusUpId = wifi.id
         listOf(gear to 96, saver to 164, wifi to 232).forEach { (v, right) ->
+            v.nextFocusDownId = buttons.id // without a song they are no target, and the dock is next
             status.addView(v, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.END).apply {
                 topMargin = 58 - PillView.M; marginEnd = right - PillView.M
             })
@@ -281,6 +298,7 @@ class MainActivity : Activity() {
             lead.name = greetings.name
             lead.greeting = line
         }
+        if (song?.playing == false) onSong() // paused for too long?
         showWeather()
         if (!introRunning) showLight(lightFor(now.hour))
         net.execute {
@@ -350,7 +368,7 @@ class MainActivity : Activity() {
         woken = false
         introRunning = true
         stage.removeAllViews()
-        listOf(cone, played).forEach { it.animate().cancel(); it.alpha = 0f }
+        listOf(cone, played, buttons).forEach { it.animate().cancel(); it.alpha = 0f }
         // Drawn into pictures now, in the dark. Made as they appear, they would hold up the light for some frames.
         for (v in interfaceParts()) { v.animate().cancel(); v.alpha = if (filmed) 0f else UNSEEN; v.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         lead.translationX = -28f
@@ -402,7 +420,7 @@ class MainActivity : Activity() {
 
     private fun showInterface(delay: Long) {
         for (v in listOf(lead, songText)) v.animate().alpha(1f).translationX(0f).setStartDelay(delay).setDuration(650).setInterpolator(EASE)
-        for (v in listOf(cone, played)) v.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600)
+        for (v in listOf(cone, played, buttons)) v.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600)
         dock.animate().alpha(1f).translationY(0f).setStartDelay(delay + 100).setDuration(650).setInterpolator(EASE)
         status.animate().alpha(1f).setStartDelay(delay + 250).setDuration(500)
         volume.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600)
@@ -410,14 +428,14 @@ class MainActivity : Activity() {
 
     // ---- the song that is playing
 
-    private val songOver = Runnable { song = null; moveSong(0f); moveCone() }
+    private val songOver = Runnable { song = null; offerButtons(); moveSong(0f); moveCone() }
     private val onSecond = object : Runnable {
         override fun run() {
             val s = song ?: return
             val at = s.position()
             songText.time = if (s.length > 0) "${minutes(at)}  /  ${minutes(s.length)}" else ""
             songText.removeCallbacks(this)
-            songText.postDelayed(this, 1000 - at % 1000)
+            if (s.playing) songText.postDelayed(this, 1000 - at % 1000)
         }
     }
 
@@ -426,16 +444,18 @@ class MainActivity : Activity() {
             val s = song ?: return
             played.show(if (s.length > 0) s.position() / s.length.toFloat() else 0f)
             played.removeCallbacks(this)
-            played.postDelayed(this, 100)
+            if (s.playing) played.postDelayed(this, 100)
         }
     }
 
     private fun onSong() {
         songText.removeCallbacks(songOver)
         val s = songs.song()
-        if (s == null) { if (song != null) songText.postDelayed(songOver, 1500); return } // not for the gap between two songs
+        if (s == null) { if (song != null) songText.postDelayed(songOver, if (buttons.hasFocus()) 4000 else 1500); return } // not for the gap between two songs
         val first = song == null
         song = s
+        offerButtons()
+        moveRest(if (s.playing) 0f else 1f)
         songText.show(s)
         onSecond.run()
         onNeedle.run()
@@ -445,6 +465,28 @@ class MainActivity : Activity() {
 
     private fun placeSong(at: Float) { lead.song = at; songText.part = at; cone.part = at; played.part = at }
 
+    /** The driver takes the focus only while there is a song, and never before the dock has had it. */
+    private fun offerButtons() {
+        val on = song != null && dock.childCount > 0
+        buttons.playing = song?.playing != false
+        if (on == buttons.isFocusable) return
+        if (on) pictures.execute(buttons::prepare)
+        else if (buttons.hasFocus()) (dock.findViewById<View>(buttons.nextFocusDownId) ?: dock.getChildAt(0))?.requestFocus()
+        buttons.isFocusable = on
+    }
+
+    private fun placeRest(at: Float) { songText.rest = at; cone.rest = at; played.rest = at }
+
+    private fun moveRest(to: Float) {
+        if (to == restTo) return
+        restTo = to
+        restMove?.cancel()
+        restMove = ValueAnimator.ofFloat(cone.rest, to).apply {
+            duration = 600; interpolator = EASE
+            addUpdateListener { placeRest(it.animatedValue as Float) }
+            start()
+        }
+    }
     private fun moveSong(to: Float) {
         songMove?.cancel()
         songMove = ValueAnimator.ofFloat(cone.part, to).apply {
@@ -456,7 +498,7 @@ class MainActivity : Activity() {
 
     /** The cone follows the bass, but only while it can be seen. */
     private fun moveCone() {
-        cone.moving = resumed && song != null && !introRunning && allApps.visibility != View.VISIBLE
+        cone.moving = resumed && song?.playing == true && !introRunning && allApps.visibility != View.VISIBLE
         // What stands still around it is then kept as pictures, or each frame would draw every line and letter again.
         for (v in interfaceParts() + played) v.setLayerType(if (cone.moving || introRunning) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, null)
     }
@@ -563,6 +605,7 @@ class MainActivity : Activity() {
 
     private fun fillDock() {
         val focused = dock.indexOfChild(dock.focusedChild)
+        val elsewhere = status.hasFocus() || buttons.hasFocus() // asked now: without the cards it goes to one of them
         dock.removeAllViews()
         val shown = pins.mapNotNull { p -> apps.find { it.component.packageName == p } }
         val tiles = shown.map { tile(it, 213, 119, false) } + TileView(this, 213, 119, fonts, false).apply {
@@ -570,12 +613,16 @@ class MainActivity : Activity() {
             setOnClickListener { openAllApps() }
         }
         tiles.forEachIndexed { i, t ->
+            t.id = View.generateViewId()
+            t.nextFocusUpId = buttons.id
+            t.setOnFocusChangeListener { v, on -> if (on) buttons.nextFocusDownId = v.id } // and back to where one came from
             dock.addView(t, at((125 + i * 242.9f).toInt() - TileView.PAD, 838 - DOCK_TOP - TileView.PAD))
         }
-        if (allApps.visibility != View.VISIBLE && !status.hasFocus()) {
+        if (allApps.visibility != View.VISIBLE && !elsewhere) {
             dock.getChildAt(focused.coerceIn(0, tiles.lastIndex)).requestFocus()
         }
         status.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        offerButtons()
     }
 
     private fun fillGrid() {
