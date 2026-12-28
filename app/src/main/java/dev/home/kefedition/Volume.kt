@@ -11,7 +11,9 @@ import android.graphics.Rect
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
@@ -34,6 +36,8 @@ fun Context.volume(): Volume {
 }
 
 private const val MUTE = "android.media.STREAM_MUTE_CHANGED_ACTION"
+private const val STREAM = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+private const val VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
 
 /** System broadcasts without a public constant. */
 fun volumeChanges() = IntentFilter().apply {
@@ -60,37 +64,56 @@ class VolumeService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private val hide = Runnable { hide() }
     private val onChange = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            val now = volume()
-            val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
-            if (level != last) { before = last; last = level; lastAt = SystemClock.uptimeMillis() }
-            unit.show(now)
-            if (checked) { main.removeCallbacks(lead); main.post(lead) } // the TV now and then sends a step twice
-            // The TV shows its own box for 3 seconds from here, whoever asked for the mute.
-            if (i.action == MUTE) expectBox(HOLD + 200)
+        override fun onReceive(c: Context, i: Intent) { // on a thread of its own: only the exact time tells a request from an answer
+            val at = SystemClock.uptimeMillis()
+            main.post { if (running != null) onChange(i, at) }
         }
     }
+    private val ear = HandlerThread("volume", Process.THREAD_PRIORITY_URGENT_DISPLAY)
     private val buttons = AppButtons()
     private val unit by lazy { UnitView(this, fonts).apply { show(volume()) } }
-    private var added = false // the unit's window is there
-    private var open = false // and is not on its way out
+    private var open = false // the unit's window is there
     private var last = 0 // the volume last reported, when, and the one before that
     private var lastAt = 0L
     private var before = 0
+    private val requests by lazy { Requests(audio.getStreamVolume(AudioManager.STREAM_MUSIC)) }
+    private var byPhone = false // who asked for the goal: another app, for a phone, or the buttons
     private var patch: ImageView? = null
     private val unpatch = Runnable { unpatch() }
     private var boxUntil = 0L // TCL's box may be on the screen until then
     private val lead = Runnable { lead() }
     private var steppedAt = 0L
     private var tries = 0 // steps still allowed on the way to the goal, so that another app cannot keep this going
+    private var unheard = 0 // waits for the news of a change; it may never come, as when the speakers were away
     private var checked = false // whether the goal has been reached once and only has to last
 
     override fun onServiceConnected() {
-        registerReceiver(onChange, volumeChanges())
+        ear.start()
+        registerReceiver(onChange, volumeChanges(), null, Handler(ear.looper))
         buttons.listen(this)
         running = this
-        last = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        last = requests.real
         Looper.myQueue().addIdleHandler { unit; false } // made ahead, to be there at once
+    }
+
+    private fun onChange(i: Intent, at: Long) {
+        unheard = 0
+        val now = volume()
+        val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        if (level != last) { before = last; last = level; lastAt = at }
+        val told = if (i.getIntExtra(STREAM, -1) == AudioManager.STREAM_MUSIC) i.getIntExtra(VALUE, -1) else -1 // two can come in 10 ms
+        if (told >= 0 && i.action != MUTE && now.arc && !now.muted && requests.asked(told, at, goal, goal != null && !byPhone)) {
+            aim(told, true)
+            // The TV has made one step, whatever was asked for. Its report calls the next one.
+            checked = true
+            steppedAt = SystemClock.uptimeMillis()
+            main.postDelayed(lead, LAST)
+            return
+        }
+        unit.show(now)
+        if (checked) { main.removeCallbacks(lead); main.post(lead) } // the TV now and then sends a step twice
+        // The TV shows its own box for 3 seconds from here, whoever asked for the mute.
+        if (i.action == MUTE) expectBox(HOLD + 200)
     }
 
     override fun onUnbind(i: Intent?): Boolean {
@@ -98,10 +121,9 @@ class VolumeService : AccessibilityService() {
         aim(null)
         main.removeCallbacksAndMessages(null)
         unregisterReceiver(onChange)
+        ear.quitSafely()
         unregisterReceiver(buttons)
-        if (added) { unit.animate().cancel(); windows.removeViewImmediate(unit) } // else hide() would remove it again
-        added = false
-        open = false
+        hide()
         unpatch()
         return false
     }
@@ -134,40 +156,53 @@ class VolumeService : AccessibilityService() {
 
     private fun step(change: Int, rest: Int? = null) {
         val now = volume()
-        val from = goal ?: rest ?: now.level
+        // A press that the TV took as well looked like a request at first.
+        val from = goal.takeUnless { byPhone && rest != null } ?: rest ?: now.level
         if (change == AudioManager.ADJUST_TOGGLE_MUTE || now.muted || !now.arc) {
             aim(null)
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, change, 0)
         } else {
+            if (rest != null) steppedAt = SystemClock.uptimeMillis() // the TV has just made this step
             aim((from + if (change == AudioManager.ADJUST_RAISE) VOLUME_STEP else -VOLUME_STEP).coerceIn(0, now.top))
             main.postDelayed(lead, steppedAt + PACE - SystemClock.uptimeMillis())
         }
         if (change == AudioManager.ADJUST_TOGGLE_MUTE || !now.arc) expectBox(HOLD) else if (homePicture == 0) appear(HOLD)
     }
 
-    private fun aim(level: Int?) {
+    private fun aim(level: Int?, phone: Boolean = false) {
         main.removeCallbacks(lead)
         goal = level
+        byPhone = phone
         checked = false
-        tries = if (level == null) 0 else abs(level - audio.getStreamVolume(AudioManager.STREAM_MUSIC)) / VOLUME_STEP + SPARE
+        tries = if (level == null) 0 else abs(level - requests.real) / VOLUME_STEP + SPARE
         unit.show(volume())
         onGoal?.invoke()
     }
 
     /** Brings the speakers one step nearer to the goal, and lets go of it once it has lasted. */
     private fun lead() {
-        val next = stepTo(audio.getStreamVolume(AudioManager.STREAM_MUSIC), goal ?: return)
-        if (!volume().arc) aim(null) // the goal was for the speakers, which have gone
+        main.removeCallbacks(lead)
+        val wait = requests.busy - SystemClock.uptimeMillis()
+        if (wait > 0) { main.postDelayed(lead, wait); return }
+        val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val next = stepTo(level, goal ?: return)
+        val now = volume()
+        if (!now.arc || now.muted) aim(null) // the goal was for the speakers, which have gone
+        else if (level != requests.last && unheard++ < 4) main.postDelayed(lead, 50) // just changed, perhaps by a new request: hear it first
         else if (next != null && tries > 0) {
             tries--
             checked = false
             steppedAt = SystemClock.uptimeMillis()
+            requests.sending(next, steppedAt)
             audio.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
             main.postDelayed(lead, PACE)
         } else if (!checked || SystemClock.uptimeMillis() < steppedAt + LAST) {
             checked = true
             main.postDelayed(lead, LAST)
-        } else aim(null)
+        } else {
+            requests.settled(level)
+            aim(null)
+        }
     }
 
     private fun expectBox(time: Long, there: Boolean = false) {
@@ -211,38 +246,32 @@ class VolumeService : AccessibilityService() {
             LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
 
     private fun appear(time: Long, atOnce: Boolean = false) {
-        if (!open) open()
-        if (atOnce) unit.apply { animate().cancel(); alpha = 1f; scaleX = 1f; scaleY = 1f }
+        if (!open) {
+            open = true
+            // The system fades the window. Alpha set on the unit itself does nothing without the graphics chip.
+            windows.addView(unit, overlay(UnitView.W, UnitView.H).apply {
+                gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                windowAnimations = if (atOnce) R.style.UnitAtOnce else R.style.Unit
+            })
+        }
         main.removeCallbacks(hide)
         main.postDelayed(hide, time)
-    }
-
-    private fun open() {
-        open = true
-        if (!added) {
-            unit.apply { alpha = 0f; scaleX = .94f; scaleY = .94f }
-            windows.addView(unit, overlay(UnitView.W, UnitView.H).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL })
-            added = true
-        }
-        unit.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(EASE).withEndAction(null)
     }
 
     private fun hide() {
         if (!open) return
         main.removeCallbacks(hide)
         open = false
-        unit.animate().alpha(0f).scaleX(.94f).scaleY(.94f).setDuration(220)
-            .withEndAction { windows.removeViewImmediate(unit); added = false }
+        windows.removeViewImmediate(unit)
     }
 
     companion object {
         private const val HOLD = 3000L // as long as TCL's own popup
         private const val LATE = 30L // shorter than a press; without delay a press is here within 5 ms
         private const val FIRST_REPEAT = 400L
-        private const val PACE = 350L // the speakers report the new volume 0.33 s after a step
         private const val NEXT_REPEAT = PACE
         private const val LAST = 1000L // from the last step; by then the TV has reported, and apps have answered the change
-        private const val SPARE = 4
+        private const val SPARE = 8 // Spotify has been seen to undo seven steps in a row
         private const val REPEATS = 10 // a limit, so that a lost release (remote's battery) cannot run up to full volume
         private val REPEAT = Any()
         private var running: VolumeService? = null

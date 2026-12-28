@@ -124,6 +124,7 @@ class MainActivity : Activity() {
         placeSong(if (song == null) 0f else 1f) // no change of places in sight
         song?.let(songText::show)
         onSecond.run()
+        onNeedle.run()
         greetingSlot = -1 // a new greeting each time the home screen comes back
         playIntro()
         tick()
@@ -139,6 +140,7 @@ class MainActivity : Activity() {
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(onSpeakers)
         songs.stop()
         songText.removeCallbacks(onSecond)
+        played.removeCallbacks(onNeedle)
         songText.removeCallbacks(songOver)
         songText.removeCallbacks(coverLate)
         songMove?.cancel()
@@ -348,7 +350,9 @@ class MainActivity : Activity() {
         woken = false
         introRunning = true
         stage.removeAllViews()
-        listOf(lead, songText, cone, played, volume, status, dock).forEach { it.animate().cancel(); it.alpha = 0f }
+        listOf(cone, played).forEach { it.animate().cancel(); it.alpha = 0f }
+        // Drawn into pictures now, in the dark. Made as they appear, they would hold up the light for some frames.
+        for (v in interfaceParts()) { v.animate().cancel(); v.alpha = if (filmed) 0f else UNSEEN; v.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         lead.translationX = -28f
         songText.translationX = -28f
         dock.translationY = 34f
@@ -394,12 +398,14 @@ class MainActivity : Activity() {
         }, wait.coerceAtLeast(0))
     }
 
+    private fun interfaceParts() = listOf(lead, songText, volume, status, dock)
+
     private fun showInterface(delay: Long) {
-        for (v in listOf(lead, songText)) v.animate().alpha(1f).translationX(0f).setStartDelay(delay).setDuration(650).setInterpolator(EASE).withLayer()
+        for (v in listOf(lead, songText)) v.animate().alpha(1f).translationX(0f).setStartDelay(delay).setDuration(650).setInterpolator(EASE)
         for (v in listOf(cone, played)) v.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600)
-        dock.animate().alpha(1f).translationY(0f).setStartDelay(delay + 100).setDuration(650).setInterpolator(EASE).withLayer()
-        status.animate().alpha(1f).setStartDelay(delay + 250).setDuration(500).withLayer()
-        volume.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600).withLayer()
+        dock.animate().alpha(1f).translationY(0f).setStartDelay(delay + 100).setDuration(650).setInterpolator(EASE)
+        status.animate().alpha(1f).setStartDelay(delay + 250).setDuration(500)
+        volume.animate().alpha(1f).setStartDelay(delay + 450).setDuration(600)
     }
 
     // ---- the song that is playing
@@ -410,9 +416,17 @@ class MainActivity : Activity() {
             val s = song ?: return
             val at = s.position()
             songText.time = if (s.length > 0) "${minutes(at)}  /  ${minutes(s.length)}" else ""
-            played.show(if (s.length > 0) at / s.length.toFloat() else 0f)
             songText.removeCallbacks(this)
             songText.postDelayed(this, 1000 - at % 1000)
+        }
+    }
+
+    private val onNeedle = object : Runnable {
+        override fun run() {
+            val s = song ?: return
+            played.show(if (s.length > 0) s.position() / s.length.toFloat() else 0f)
+            played.removeCallbacks(this)
+            played.postDelayed(this, 100)
         }
     }
 
@@ -424,6 +438,7 @@ class MainActivity : Activity() {
         song = s
         songText.show(s)
         onSecond.run()
+        onNeedle.run()
         if (first) moveSong(1f)
         showCover()
     }
@@ -443,7 +458,7 @@ class MainActivity : Activity() {
     private fun moveCone() {
         cone.moving = resumed && song != null && !introRunning && allApps.visibility != View.VISIBLE
         // What stands still around it is then kept as pictures, or each frame would draw every line and letter again.
-        for (v in listOf(lead, songText, played, volume, status, dock)) v.setLayerType(if (cone.moving) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, null)
+        for (v in interfaceParts() + played) v.setLayerType(if (cone.moving || introRunning) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE, null)
     }
 
     /** After the light has passed over the driver, the cover spreads on it. */
@@ -637,6 +652,7 @@ class MainActivity : Activity() {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
         const val DOCK_TOP = 760
+        const val UNSEEN = .004f // but drawn, which a view at 0 is not
         val DATE: DateTimeFormatter = DateTimeFormatter.ofPattern("M월 d일 EEEE", Locale.KOREAN)
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         // This app, and TCL's "TCL Channel" tile: its package also handles a remote button, so it stays on but out of sight.

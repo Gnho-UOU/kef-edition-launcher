@@ -169,10 +169,89 @@ class ConeLight(val at: FloatArray, val alpha: FloatArray)
 /** The KEF speakers move by this much for each step the TV asks for. */
 const val VOLUME_STEP = 2
 
+/** From one step to the next: the TV waits 0.3 s for the speakers' answer. */
+const val PACE = 350L
+
 /** The next volume on the way from [level] to [goal], null once as near as steps can come. Only silence is worth a last short step. */
 fun stepTo(level: Int, goal: Int): Int? {
     val way = goal - level
     return if (way == 0 || abs(way) < VOLUME_STEP && goal != 0) null else level + way.coerceIn(-VOLUME_STEP, VOLUME_STEP)
+}
+
+/**
+ * Tells what the phone asks for from everything else that changes the volume. Android does not say who did it, but:
+ * the speakers answer when the TV's step is over, at a time that can be reckoned, and are then a step or two from where they
+ * were; and Spotify now and then writes back a volume it saw up to 1.4 s before, often right after a real request.
+ */
+class Requests(level: Int) {
+    /** Where the speakers are, as far as known: not where an app has just wished them to be. */
+    var real = level
+        private set
+    /** The volume last heard of. */
+    var last = level
+        private set
+    /** Until then the TV is busy with a step. Another change would make it send one too many. */
+    var busy = 0L
+        private set
+    private var lastAt = -NEVER
+    private var before = level
+    private var own = -1
+    private var ownAt = -NEVER
+    private val seen = HashMap<Int, Long>() // when: volumes which Spotify may write back
+    private val wanted = HashMap<Int, Long>() // when: volumes the phone asked for
+    private var wantedAt = -NEVER
+
+    // The TV's step, as in Android's VolumeControlAction: it looks every 0.3 s, and ends when the last change is that long ago.
+    private var up = false
+    private var changedAt = -NEVER
+    private var looksAt = -NEVER
+    private fun over(): Long { var t = looksAt; while (t - changedAt < LOOK) t += LOOK; return t }
+    private fun step(level: Int, at: Long) {
+        val same = level > last == up
+        if (at >= over() || !same) looksAt = at + LOOK else while (looksAt <= at) looksAt += LOOK
+        up = level > last
+        changedAt = at
+        busy = over() + 50
+    }
+
+    /** Just before the launcher itself sets a volume. */
+    fun sending(level: Int, at: Long) { own = level; ownAt = at; busy = at + PACE }
+
+    /** Nothing moves any more. */
+    fun settled(level: Int) { real = level; last = level }
+
+    /** For each change of the volume: whether it is a new request. The [goal] is where the speakers are being led, by the [buttons] or for the phone. */
+    fun asked(level: Int, at: Long, goal: Int?, buttons: Boolean): Boolean {
+        if (level == last) return false
+        val undone = level == before && at - lastAt < 100
+        val sent = level == own && at - ownAt < 500
+        val way = abs(level - real)
+        val late = at - over()
+        val far = goal != null && abs(goal - real) > VOLUME_STEP
+        val answer = way % VOLUME_STEP == 0 && when {
+            late in -25..40 -> way <= 4 * VOLUME_STEP
+            buttons -> way <= 2 * VOLUME_STEP
+            else -> way <= VOLUME_STEP && late in 0..(if (far) 1000 else 350) // some steps are made twice, or late
+        }
+        if (sent || !answer) step(level, at)
+        before = last; last = level; lastAt = at
+        if (sent || answer) {
+            if (sent) own = -1 else busy = at
+            real = level
+            seen[level] = at
+            return false
+        }
+        val old = at - (seen[level] ?: -NEVER) < 1500
+        if (undone || old && at - wantedAt < 100) return false // no finger is that quick
+        // A finger still moving, or back at a volume it chose before, means it, though the speakers have just passed there.
+        val sure = !buttons && (at - wantedAt < 600 || at - (wanted[level] ?: -NEVER) < 5000)
+        if (old && !sure) return false
+        wanted[level] = at
+        wantedAt = at
+        return true
+    }
+
+    private companion object { const val NEVER = 1_000_000L; const val LOOK = 300L }
 }
 
 /** The number to show while the needle is at [shown] on its way to [goal]: one by one, the first already as the needle leaves. */

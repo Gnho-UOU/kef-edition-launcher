@@ -396,13 +396,18 @@ class SweepView(c: Context) : View(c) {
         val passed = (drawingTime - startedAt).coerceIn(0, MS)
         val at = (PACE.getInterpolation(passed / MS.toFloat()) * (COUNT - 1)).coerceAtMost(ready - 1f)
         val i = at.toInt()
-        for (old in 0 until i) frames[old] = null // give the memory back while playing
+        for (old in 0 until i) drop(old) // give the memory back while playing
         over.alpha = ((passed / 260f).coerceAtMost(1f) * 255).toInt() // out of the dark
         c.drawBitmap(frames[i] ?: return, 0f, 0f, over)
         over.alpha = ((at - i) * over.alpha).toInt()
         if (over.alpha > 0) frames.getOrNull(i + 1)?.let { c.drawBitmap(it, 0f, 0f, over) }
         if (passed < MS) postInvalidateOnAnimation()
     }
+
+    override fun onDetachedFromWindow() { super.onDetachedFromWindow(); for (i in 0 until COUNT) drop(i) }
+
+    // Left to the garbage collector, all of them would go at once: in the first frames of the next light.
+    private fun drop(i: Int) { frames[i]?.recycle(); frames[i] = null }
 
     companion object {
         const val LEFT = 420; const val W = 1500; const val H = 960 // all that is not black in the backgrounds

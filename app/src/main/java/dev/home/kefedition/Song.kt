@@ -147,7 +147,8 @@ class PlayedView(c: Context) : View(c) {
     /** 0 while nothing plays, 1 while a song has this place. */
     var part = 0f
         set(v) { field = v; invalidate() }
-    private var played = 0f
+    private var played = 0f // where the needle is
+    private var goal = 0f
     private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val ticks = List(TICKS + 1) { line(it / TICKS.toFloat(), 1.095, 1.15) }
 
@@ -157,17 +158,25 @@ class PlayedView(c: Context) : View(c) {
         return floatArrayOf(a.first, a.second, b.first, b.second)
     }
 
-    fun show(v: Float) { if (abs(v - played) > .008f) { played = v; invalidate() } }
+    fun show(v: Float) {
+        if (abs(v - goal) < FINE) return
+        goal = v
+        if (part <= 0f) played = v
+        invalidate()
+    }
 
     override fun onDraw(c: Canvas) {
         if (part <= 0f) return
+        // With the song it creeps; to another place in the song, or to the next song, it swings over.
+        if (abs(goal - played) < 5 * FINE) played = goal else { played += (goal - played) * .1f; postInvalidateOnAnimation() }
         c.translate(-LEFT.toFloat(), -TOP.toFloat())
         fun alpha(color: Int, by: Float) = (color and 0xFFFFFF) or (((color ushr 24) * part * by).toInt() shl 24)
         tick.strokeWidth = 2.2f
         ticks.forEachIndexed { i, l ->
             val at = i / TICKS.toFloat()
-            if (abs(at - played) * TICKS < .6f) return@forEachIndexed // the needle is here
-            tick.color = if (at < played) alpha(copper(at), .8f) else alpha(0x26FFFFFF, 1f)
+            val clear = (abs(at - played) * TICKS * 1.6f - .6f).coerceIn(0f, 1f) // gone under the needle, back in copper behind it
+            if (clear == 0f) return@forEachIndexed
+            tick.color = if (at < played) alpha(copper(at), .8f * clear) else alpha(0x26FFFFFF, clear)
             c.drawLines(l, tick)
         }
         tick.strokeWidth = 3f
@@ -179,6 +188,7 @@ class PlayedView(c: Context) : View(c) {
         const val LEFT = 850; const val TOP = 110; const val W = 140; const val H = 570 // its place on the screen
         private const val TICKS = 50
         private const val SPAN = 38.0
+        private const val FINE = .0004f // a fifth of a pixel
     }
 }
 
