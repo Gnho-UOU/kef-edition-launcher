@@ -8,14 +8,14 @@
 
 ![버전: 1.0](docs/images/badges/version.svg)
 ![플랫폼: Android TV 11](docs/images/badges/platform.svg)
-![테스트: 15 passed](docs/images/badges/tests.svg)
+![테스트: 23 passed](docs/images/badges/tests.svg)
 ![저장소: public](docs/images/badges/repository.svg)
 
 ![Kotlin: 2.1](docs/images/badges/kotlin.svg)
 ![Android View: Android View](docs/images/badges/ui.svg)
 ![Gradle: 8.14](docs/images/badges/gradle.svg)
 ![라이브러리: 0](docs/images/badges/libraries.svg)
-![APK: 12.5MB](docs/images/badges/apk.svg)
+![APK: 19.2MB](docs/images/badges/apk.svg)
 
 <img src="docs/images/now-playing.webp" alt="음악에 맞춰 움직이는 유닛" width="92%">
 
@@ -49,12 +49,15 @@
 <td width="50%"><b>재생 중</b><br>시계가 물러나고 제목·가수·시간이 들어옴<br><img src="docs/images/song.jpg" alt="재생 중 화면"></td>
 </tr>
 <tr>
+<td colspan="2"><b>홈에서 곡 조작</b><br>위를 누르면 유닛이 버튼이 됨. 왼쪽은 이전 곡, 오른쪽은 다음 곡, 확인은 일시정지<br><img src="docs/images/controls.webp" alt="유닛에 새긴 곡 조작 버튼"></td>
+</tr>
+<tr>
 <td width="50%"><b>모든 앱</b><br>동색으로 맞춘 로고, 길게 누르면 홈에 고정<br><img src="docs/images/all-apps.jpg" alt="모든 앱"></td>
 <td width="50%"><b>앱에서 돌아올 때</b><br>빛이 유닛을 훑고 지나간 뒤 화면이 나타남<br><img src="docs/images/intro.webp" alt="인트로"></td>
 </tr>
 </table>
 
-<sub>홈과 모든 앱은 TV에서 찍은 화면입니다. 와이파이 이름은 바꾸어 적었고, 재생 중 화면은 가상의 앨범으로 그린 시연입니다.</sub>
+<sub>홈과 모든 앱은 TV에서 찍은 화면입니다. 와이파이 이름은 바꾸어 적었고, 재생 중 화면과 곡 조작 화면은 가상의 앨범으로 그린 시연입니다.</sub>
 
 ---
 
