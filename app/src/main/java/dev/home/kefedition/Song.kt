@@ -21,6 +21,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.Shader
 import android.media.MediaMetadata
 import android.media.session.MediaController
@@ -38,6 +39,7 @@ import android.view.animation.PathInterpolator
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -188,6 +190,11 @@ class PlayedView(c: Context) : View(c) {
     private var goal = 0f
     private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val ticks = List(TICKS + 1) { line(it / TICKS.toFloat(), 1.095, 1.15) }
+    // The ticks away from the needle, kept as a picture: they change only when the needle passes one.
+    private val far = RenderNode("ticks").apply { setPosition(0, 0, W, H); setUseCompositingLayer(true, null) }
+    private var farAt = -1
+    private var farPart = 0f
+    private var farRest = 0f
 
     private fun line(at: Float, from: Double, to: Double): FloatArray { // from the bottom up, like the volume
         val d = 180 + SPAN - 2 * SPAN * at
@@ -206,19 +213,31 @@ class PlayedView(c: Context) : View(c) {
         if (part <= 0f) return
         // With the song it creeps; to another place in the song, or to the next song, it swings over.
         if (abs(goal - played) < 5 * FINE) played = goal else { played += (goal - played) * .1f; postInvalidateOnAnimation() }
-        c.translate(-LEFT.toFloat(), -TOP.toFloat())
-        fun alpha(color: Int, by: Float) = (color and 0xFFFFFF) or (((color ushr 24) * part * by).toInt() shl 24)
-        tick.strokeWidth = 2.2f
-        ticks.forEachIndexed { i, l ->
-            val at = i / TICKS.toFloat()
-            val clear = (abs(at - played) * TICKS * 1.6f - .6f).coerceIn(0f, 1f) // gone under the needle, back in copper behind it
-            if (clear == 0f) return@forEachIndexed
-            tick.color = if (at < played) alpha(copper(at), .8f * clear * (1f - .6f * rest)) else alpha(0x26FFFFFF, clear)
-            c.drawLines(l, tick)
+        val below = floor(played * TICKS).toInt() // the needle is between this tick and the next
+        if (below != farAt || part != farPart || rest != farRest || !far.hasDisplayList()) {
+            farAt = below; farPart = part; farRest = rest
+            val k = far.beginRecording(W, H)
+            k.translate(-LEFT.toFloat(), -TOP.toFloat())
+            for (i in 0..TICKS) if (i != below && i != below + 1) drawTick(k, i)
+            far.endRecording()
         }
+        c.drawRenderNode(far)
+        c.translate(-LEFT.toFloat(), -TOP.toFloat())
+        for (i in below..minOf(below + 1, TICKS)) drawTick(c, i)
         tick.strokeWidth = 3f
         tick.color = alpha(0xFFFFE3CB.toInt(), 1f - .3f * rest)
         c.drawLines(line(played, 1.075, 1.185), tick)
+    }
+
+    private fun alpha(color: Int, by: Float) = (color and 0xFFFFFF) or (((color ushr 24) * part * by).toInt() shl 24)
+
+    private fun drawTick(c: Canvas, i: Int) {
+        val at = i / TICKS.toFloat()
+        val clear = (abs(at - played) * TICKS * 1.6f - .6f).coerceIn(0f, 1f) // gone under the needle, back in copper behind it
+        if (clear == 0f) return
+        tick.strokeWidth = 2.2f
+        tick.color = if (at < played) alpha(copper(at), .8f * clear * (1f - .6f * rest)) else alpha(0x26FFFFFF, clear)
+        c.drawLines(ticks[i], tick)
     }
 
     companion object {
@@ -232,7 +251,9 @@ class PlayedView(c: Context) : View(c) {
 /** The driver with the album cover laid on its cone. The cone can move; the tweeter in its middle and the frame stay. */
 class ConeView(c: Context) : View(c) {
     /** What moves, with a hole in the middle, and the tweeter that stands still behind the hole. */
-    class Driver(val cone: Bitmap, val tweeter: Bitmap)
+    class Driver(val cone: Bitmap, val tweeter: Bitmap) {
+        fun free() { cone.recycle(); tweeter.recycle() } // at once: left to the garbage collector, it stays for minutes
+    }
 
     /** 0 while nothing plays, 1 while a song has this place. */
     var part = 0f
@@ -270,16 +291,17 @@ class ConeView(c: Context) : View(c) {
         }
     }
 
-    fun clear() { animator?.cancel(); driver = null; old = null; invalidate() }
+    fun clear() { animator?.cancel(); old?.free(); driver?.free(); driver = null; old = null; invalidate() }
 
     fun show(d: Driver) {
+        old?.free()
         old = driver; driver = d
         grown = 0f
         animator?.cancel()
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             startDelay = if (old == null) 0 else 250 // the cone comes to rest
             duration = 1100; interpolator = EASE
-            addUpdateListener { grown = it.animatedValue as Float; if (grown == 1f) old = null; invalidate() }
+            addUpdateListener { grown = it.animatedValue as Float; if (grown == 1f) { old?.free(); old = null }; invalidate() }
             start()
         }
     }
@@ -356,12 +378,11 @@ class ConeView(c: Context) : View(c) {
             decoder.recycle()
             fun empty() = Bitmap.createBitmap(AREA.width(), AREA.height(), Bitmap.Config.ARGB_8888)
             fun Canvas.on(m: Matrix, draw: Canvas.() -> Unit) { save(); concat(m); draw(); restore() }
-            /** A round piece of a picture. */
-            fun Canvas.disc(of: Bitmap, m: Matrix, radius: Float) = on(m) {
-                drawCircle(0f, 0f, radius, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-                    shader = BitmapShader(of, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(Matrix().also { m.invert(it) }) }
-                })
-            }
+            /** Leaves only a round piece. A shader would draw it in one step, but keeps its picture in memory. */
+            fun Canvas.cut(m: Matrix, radius: Float) = drawPath(
+                disc(m, radius).apply { toggleInverseFillType() },
+                Paint(Paint.ANTI_ALIAS_FLAG).apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR) },
+            )
 
             val whole = empty()
             val k = Canvas(whole)
@@ -382,8 +403,9 @@ class ConeView(c: Context) : View(c) {
                     p.colorFilter = null
                     p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN); p.alpha = 41
                     drawBitmap(light, 0f, 0f, p) // a little of the copper shines through
+                    cut(CONE_HERE, .995f)
                 }
-                k.disc(cover, CONE_HERE, .995f)
+                k.drawBitmap(cover, 0f, 0f, null)
                 cover.recycle()
                 if (picture !== art) picture.recycle()
             }
@@ -396,13 +418,14 @@ class ConeView(c: Context) : View(c) {
                 p.shader = RadialGradient(0f, 0f, 1f, intArrayOf(0, 0, 0x99000000.toInt()), floatArrayOf(0f, .9f, 1f), Shader.TileMode.CLAMP)
                 drawCircle(0f, 0f, .99f, p)
             }
-            val behind = empty()
-            Canvas(behind).apply {
-                on(HUB_HERE) { drawCircle(0f, 0f, 1.15f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF050302.toInt() }) }
-                disc(light, HUB_HERE, .975f)
+            val tweeter = Bitmap.createBitmap(MIDDLE.width(), MIDDLE.height(), Bitmap.Config.ARGB_8888)
+            Canvas(tweeter).apply {
+                translate((AREA.left - MIDDLE.left).toFloat(), (AREA.top - MIDDLE.top).toFloat())
+                drawBitmap(light, 0f, 0f, null)
+                cut(HUB_HERE, .975f)
+                on(HUB_HERE) { drawCircle(0f, 0f, 1.15f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF050302.toInt(); xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OVER) }) }
             }
-            val tweeter = Bitmap.createBitmap(behind, MIDDLE.left - AREA.left, MIDDLE.top - AREA.top, MIDDLE.width(), MIDDLE.height())
-            light.recycle(); behind.recycle()
+            light.recycle()
             return Driver(whole.onGpu(), tweeter.onGpu())
         }
     }
@@ -421,6 +444,7 @@ class SongButtons(c: Context, fonts: Fonts) : FocusView(c) {
     private var heat = 0f
     private var animator: ValueAnimator? = null
     private val picture = Paint()
+    private val signs = HashMap<Pair<Matrix, Path>, RenderNode>() // kept as pictures: their curves take long to draw
     private val sign = Paint(Paint.ANTI_ALIAS_FLAG)
     private val key = textPaint(fonts, 500, 21f, COPPER_LIGHT)
     private val word = textPaint(fonts, 500, 21f, DIM)
@@ -444,6 +468,9 @@ class SongButtons(c: Context, fonts: Fonts) : FocusView(c) {
         val done = b.onGpu()
         post { ring = done; invalidate() }
     }
+
+    /** Without a song nobody sees the ring. */
+    fun release() { ring?.recycle(); ring = null }
 
     private fun press(m: Matrix) {
         hot = m
@@ -494,6 +521,22 @@ class SongButtons(c: Context, fonts: Fonts) : FocusView(c) {
 
     private fun draw(c: Canvas, at: Matrix, path: Path, mirrored: Boolean) {
         val on = if (hot === at) heat else 0f
+        if (on > 0f) return drawSign(c, at, path, mirrored, on, focus)
+        val kept = signs.getOrPut(at to path) { RenderNode("sign").apply { setUseCompositingLayer(true, null) } }
+        if (!kept.hasDisplayList()) { // new, or emptied by the system while it was not on the screen
+            val box = RectF().also { Path(path).apply { transform(Matrix(at).apply { if (mirrored) preScale(-1f, 1f) }) }.computeBounds(it, true) }
+            val place = Rect().also { box.roundOut(it); it.inset(-2, -2) }
+            kept.setPosition(place)
+            val k = kept.beginRecording(place.width(), place.height())
+            k.translate(-place.left.toFloat(), -place.top.toFloat())
+            drawSign(k, at, path, mirrored, 0f, 1f)
+            kept.endRecording()
+        }
+        kept.alpha = focus
+        c.drawRenderNode(kept)
+    }
+
+    private fun drawSign(c: Canvas, at: Matrix, path: Path, mirrored: Boolean, on: Float, focus: Float) {
         c.save()
         c.concat(at)
         if (on > 0f) { glow.alpha = (on * focus * 140).toInt(); c.drawCircle(0f, 0f, 3f, glow) }

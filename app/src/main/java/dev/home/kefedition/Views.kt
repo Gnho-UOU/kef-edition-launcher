@@ -62,8 +62,8 @@ class Fonts(private val c: Context) {
     }
 }
 
-/** Moves a finished picture to GPU memory, so that the first draw does not have to. */
-fun Bitmap.onGpu(): Bitmap = copy(Bitmap.Config.HARDWARE, false) ?: this
+/** Moves a finished picture to GPU memory, so that the first draw does not have to. This one is used up. */
+fun Bitmap.onGpu(): Bitmap = copy(Bitmap.Config.HARDWARE, false)?.also { recycle() } ?: this
 
 fun textPaint(fonts: Fonts, weight: Int, size: Float, color: Int, spacing: Float = 0f) = Paint(FILTERED).apply {
     typeface = fonts.face(weight, size); textSize = size; this.color = color; letterSpacing = spacing

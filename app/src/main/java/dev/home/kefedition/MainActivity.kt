@@ -151,7 +151,8 @@ class MainActivity : Activity() {
         songText.removeCallbacks(songOver)
         songText.removeCallbacks(coverLate)
         songMove?.cancel()
-        coverRun++; coverShown = false; coverArt = null; cone.clear()
+        dropCover()
+        if (song == null) buttons.release()
         film = null
         stage.removeAllViews() // the light is played again on return, so the picture need not stay in memory
         super.onStop()
@@ -233,7 +234,7 @@ class MainActivity : Activity() {
             leftMargin = VolumeView.LEFT; topMargin = VolumeView.TOP
         })
         home.addView(dock, FrameLayout.LayoutParams(MATCH, 1080 - DOCK_TOP).apply { topMargin = DOCK_TOP })
-        home.addView(status, FrameLayout.LayoutParams(MATCH, 130))
+        home.addView(status, FrameLayout.LayoutParams(900, 130, Gravity.TOP or Gravity.END))
 
         wifi = PillView(this, fonts, null).apply {
             setOnClickListener { open(Intent(Settings.ACTION_WIFI_SETTINGS)) }
@@ -428,7 +429,16 @@ class MainActivity : Activity() {
 
     // ---- the song that is playing
 
-    private val songOver = Runnable { song = null; offerButtons(); moveSong(0f); moveCone() }
+    private val songOver: Runnable = Runnable {
+        song = null; offerButtons(); moveSong(0f); moveCone()
+        songText.postDelayed(longOver, 60_000) // it may go on in a moment
+    }
+    private val longOver = Runnable { dropCover(); buttons.release() }
+
+    private fun dropCover() {
+        songText.removeCallbacks(longOver)
+        coverRun++; coverShown = false; coverArt = null; cone.clear()
+    }
     private val onSecond = object : Runnable {
         override fun run() {
             val s = song ?: return
@@ -452,6 +462,7 @@ class MainActivity : Activity() {
         songText.removeCallbacks(songOver)
         val s = songs.song()
         if (s == null) { if (song != null) songText.postDelayed(songOver, if (buttons.hasFocus()) 4000 else 1500); return } // not for the gap between two songs
+        songText.removeCallbacks(longOver)
         val first = song == null
         song = s
         offerButtons()
@@ -522,7 +533,7 @@ class MainActivity : Activity() {
         pictures.execute {
             if (same && (art === shown || art != null && shown != null && shown.sameAs(art))) return@execute
             val d = ConeView.paint(this, art, imageOf(now))
-            runOnUiThread { if (run == coverRun) { coverArt = art; coverLight = now; coverShown = true; cone.show(d) } }
+            runOnUiThread { if (run == coverRun) { coverArt = art; coverLight = now; coverShown = true; cone.show(d) } else d.free() }
         }
     }
 
