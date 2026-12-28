@@ -22,12 +22,14 @@
     </queries>
 
     <application
+        android:hardwareAccelerated="false"
         android:allowBackup="false"
         android:banner="@drawable/banner"
         android:icon="@mipmap/icon"
         android:label="KEF Edition"
         android:theme="@style/Home">
         <activity
+            android:hardwareAccelerated="true"
             android:name=".MainActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|uiMode"
             android:exported="true"

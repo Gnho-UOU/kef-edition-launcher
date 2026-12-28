@@ -49,6 +49,8 @@ fun volumeChanges() = IntentFilter().apply {
  * The TV can only tell the speakers "one step up" or "one step down". It merges presses less than 0.3 s apart, and an
  * app like Spotify may set the volume it saw a moment ago, which turns the speakers back. So the presses move a [goal]
  * here, and the speakers are led there one step at a time until they report it.
+ * A busy TV, as after it starts, may look at a press only when the button is up again. Then it takes the press as well,
+ * moves the volume and shows its popup, before the press comes here.
  * As it always runs, it also keeps [AppButtons] listening.
  */
 class VolumeService : AccessibilityService() {
@@ -60,14 +62,21 @@ class VolumeService : AccessibilityService() {
     private val onChange = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val now = volume()
-            unit?.show(now)
+            val level = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+            if (level != last) { before = last; last = level; lastAt = SystemClock.uptimeMillis() }
+            unit.show(now)
             if (checked) { main.removeCallbacks(lead); main.post(lead) } // the TV now and then sends a step twice
             // The TV shows its own box for 3 seconds from here, whoever asked for the mute.
             if (i.action == MUTE) expectBox(HOLD + 200)
         }
     }
     private val buttons = AppButtons()
-    private var unit: UnitView? = null
+    private val unit by lazy { UnitView(this, fonts).apply { show(volume()) } }
+    private var added = false // the unit's window is there
+    private var open = false // and is not on its way out
+    private var last = 0 // the volume last reported, when, and the one before that
+    private var lastAt = 0L
+    private var before = 0
     private var patch: ImageView? = null
     private val unpatch = Runnable { unpatch() }
     private var boxUntil = 0L // TCL's box may be on the screen until then
@@ -80,6 +89,8 @@ class VolumeService : AccessibilityService() {
         registerReceiver(onChange, volumeChanges())
         buttons.listen(this)
         running = this
+        last = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        Looper.myQueue().addIdleHandler { unit; false } // made ahead, to be there at once
     }
 
     override fun onUnbind(i: Intent?): Boolean {
@@ -88,8 +99,9 @@ class VolumeService : AccessibilityService() {
         main.removeCallbacksAndMessages(null)
         unregisterReceiver(onChange)
         unregisterReceiver(buttons)
-        unit?.let { windows.removeViewImmediate(it) }
-        unit = null
+        if (added) { unit.animate().cancel(); windows.removeViewImmediate(unit) } // else hide() would remove it again
+        added = false
+        open = false
         unpatch()
         return false
     }
@@ -105,22 +117,32 @@ class VolumeService : AccessibilityService() {
             else -> return false
         }
         main.removeCallbacksAndMessages(REPEAT)
-        if (e.action == KeyEvent.ACTION_DOWN) step(change, if (change == AudioManager.ADJUST_TOGGLE_MUTE) 0 else REPEATS, FIRST_REPEAT)
+        if (e.action == KeyEvent.ACTION_DOWN) {
+            val rest = if (lastAt > e.eventTime) before else last // the volume when the button went down
+            val taken = SystemClock.uptimeMillis() - e.eventTime > LATE || audio.getStreamVolume(AudioManager.STREAM_MUSIC) != rest
+            // Only after the answer: the TV waits half a second for it, then takes the press itself.
+            main.post { if (taken) expectBox(HOLD, true); step(change, if (taken) rest else null) }
+            if (change != AudioManager.ADJUST_TOGGLE_MUTE) repeat(change, REPEATS, FIRST_REPEAT)
+        }
         return true
     }
 
-    /** Changes the volume once, and again while the button stays down: a button taken here gets no repeats from the system. */
-    private fun step(change: Int, left: Int, wait: Long) {
+    /** Goes on while the button stays down: a button taken here gets no repeats from the system. */
+    private fun repeat(change: Int, left: Int, wait: Long) {
+        if (left > 0) main.postDelayed({ step(change); repeat(change, left - 1, NEXT_REPEAT) }, REPEAT, wait)
+    }
+
+    private fun step(change: Int, rest: Int? = null) {
         val now = volume()
+        val from = goal ?: rest ?: now.level
         if (change == AudioManager.ADJUST_TOGGLE_MUTE || now.muted || !now.arc) {
             aim(null)
             audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, change, 0)
         } else {
-            aim((now.level + if (change == AudioManager.ADJUST_RAISE) VOLUME_STEP else -VOLUME_STEP).coerceIn(0, now.top))
+            aim((from + if (change == AudioManager.ADJUST_RAISE) VOLUME_STEP else -VOLUME_STEP).coerceIn(0, now.top))
             main.postDelayed(lead, steppedAt + PACE - SystemClock.uptimeMillis())
         }
         if (change == AudioManager.ADJUST_TOGGLE_MUTE || !now.arc) expectBox(HOLD) else if (homePicture == 0) appear(HOLD)
-        if (left > 0) main.postDelayed({ step(change, left - 1, NEXT_REPEAT) }, REPEAT, wait)
     }
 
     private fun aim(level: Int?) {
@@ -128,7 +150,7 @@ class VolumeService : AccessibilityService() {
         goal = level
         checked = false
         tries = if (level == null) 0 else abs(level - audio.getStreamVolume(AudioManager.STREAM_MUSIC)) / VOLUME_STEP + SPARE
-        unit?.show(volume())
+        unit.show(volume())
         onGoal?.invoke()
     }
 
@@ -148,15 +170,15 @@ class VolumeService : AccessibilityService() {
         } else aim(null)
     }
 
-    private fun expectBox(time: Long) {
+    private fun expectBox(time: Long, there: Boolean = false) {
         boxUntil = SystemClock.uptimeMillis() + time
-        hideBox()
+        hideBox(there)
     }
 
-    private fun hideBox() {
+    private fun hideBox(there: Boolean = false) {
         val left = boxUntil - SystemClock.uptimeMillis()
         if (left <= 0) return
-        if (homePicture == 0) return appear(left)
+        if (homePicture == 0) return appear(left, there)
         if (patch == null) patch()
         main.removeCallbacks(unpatch)
         main.postDelayed(unpatch, left)
@@ -183,32 +205,39 @@ class VolumeService : AccessibilityService() {
         patch = null
     }
 
+    // Drawn without the graphics chip (see the manifest): over an app it would first have to start again, a third of a second.
     private fun overlay(w: Int, h: Int) = LayoutParams(w, h, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
         LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE or
-            LayoutParams.FLAG_LAYOUT_IN_SCREEN or LayoutParams.FLAG_HARDWARE_ACCELERATED, PixelFormat.TRANSLUCENT)
+            LayoutParams.FLAG_LAYOUT_IN_SCREEN, PixelFormat.TRANSLUCENT)
 
-    private fun appear(time: Long) {
-        if (unit == null) open()
+    private fun appear(time: Long, atOnce: Boolean = false) {
+        if (!open) open()
+        if (atOnce) unit.apply { animate().cancel(); alpha = 1f; scaleX = 1f; scaleY = 1f }
         main.removeCallbacks(hide)
         main.postDelayed(hide, time)
     }
 
     private fun open() {
-        val v = UnitView(this, fonts).apply { show(volume()); alpha = 0f; scaleX = .94f; scaleY = .94f }
-        windows.addView(v, overlay(UnitView.W, UnitView.H).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL })
-        unit = v
-        v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(EASE)
+        open = true
+        if (!added) {
+            unit.apply { alpha = 0f; scaleX = .94f; scaleY = .94f }
+            windows.addView(unit, overlay(UnitView.W, UnitView.H).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL })
+            added = true
+        }
+        unit.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(EASE).withEndAction(null)
     }
 
     private fun hide() {
-        val v = unit ?: return
+        if (!open) return
         main.removeCallbacks(hide)
-        unit = null
-        v.animate().alpha(0f).scaleX(.94f).scaleY(.94f).setDuration(220).withEndAction { windows.removeViewImmediate(v) }
+        open = false
+        unit.animate().alpha(0f).scaleX(.94f).scaleY(.94f).setDuration(220)
+            .withEndAction { windows.removeViewImmediate(unit); added = false }
     }
 
     companion object {
         private const val HOLD = 3000L // as long as TCL's own popup
+        private const val LATE = 30L // shorter than a press; without delay a press is here within 5 ms
         private const val FIRST_REPEAT = 400L
         private const val PACE = 350L // the speakers report the new volume 0.33 s after a step
         private const val NEXT_REPEAT = PACE
