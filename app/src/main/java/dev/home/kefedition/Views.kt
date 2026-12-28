@@ -25,11 +25,16 @@ import android.graphics.Typeface
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontFamily
 import android.graphics.drawable.Drawable
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
+import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 // All sizes are pixels of the 1920x1080 design in mockup/home.html.
 
@@ -40,7 +45,7 @@ const val COPPER_SOFT = 0xFFE2AD86.toInt()
 const val COPPER_LIGHT = 0xFFF0C39E.toInt()
 val EASE = PathInterpolator(.22f, .8f, .24f, 1f)
 
-private const val SPEAKERS = "KEF Coda W" // the ARC connection does not give a name
+const val SPEAKERS = "KEF Coda W" // the ARC connection does not give a name
 private const val FILTERED = Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG
 
 /** The only place that names the typefaces: Google Sans Flex for Latin and digits, SUIT for Korean. */
@@ -407,13 +412,58 @@ class SweepView(c: Context) : View(c) {
     }
 }
 
+/** The film after power-on. A video, so the TV's video chip does the work while the rest of the TV is still starting. */
+class FilmView(c: Context, private val onEnd: (whole: Boolean) -> Unit) : TextureView(c), TextureView.SurfaceTextureListener {
+    private val player = MediaPlayer()
+    private var started = false
+    private var ended = false
+    private val late = Runnable { Log.w(TAG, "the film did not start or did not end in time"); finish() }
+
+    init { surfaceTextureListener = this }
+
+    /** Ended early, the picture is not the one that the sweep starts from: out of its way. */
+    fun skip() {
+        if (!ended && started) player.pause()
+        animate().alpha(0f).setDuration(250)
+        finish()
+    }
+
+    private fun finish(whole: Boolean = false) {
+        if (ended) return
+        ended = true
+        removeCallbacks(late)
+        onEnd(whole)
+    }
+
+    override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) {
+        postDelayed(late, START_LIMIT)
+        try {
+            resources.openRawResourceFd(R.raw.film).use { player.setDataSource(it) }
+            player.setSurface(Surface(s))
+            player.setOnErrorListener { _, what, extra -> Log.w(TAG, "film: error $what $extra"); finish(); true }
+            player.setOnCompletionListener { finish(true) }
+            player.setOnPreparedListener { if (!ended) { it.start(); started = true; removeCallbacks(late); postDelayed(late, it.duration + 2000L) } }
+            player.prepareAsync()
+        } catch (e: Exception) { // no film is no reason to have no home screen
+            Log.w(TAG, "film", e)
+            finish()
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean { ended = true; removeCallbacks(late); player.release(); return true }
+    override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) = Unit
+    override fun onSurfaceTextureUpdated(s: SurfaceTexture) = Unit
+
+    private companion object { const val TAG = "KefFilm"; const val START_LIMIT = 3000L }
+}
+
 /** The volume: a dial engraved around the right side of the driver, with the number beside it. */
 class VolumeView(c: Context, fonts: Fonts) : View(c) {
     private var level = -1
     private var top = 100
     private var muted = false
     private var label = ""
-    private var shown = 0f // follows the level, so that the needle glides
+    private var shown = 0f // follows the level, so that the needle glides and the number counts
     private var animator: ValueAnimator? = null
     private val box = Rect()
 
@@ -427,7 +477,7 @@ class VolumeView(c: Context, fonts: Fonts) : View(c) {
         return floatArrayOf(a.first, a.second, b.first, b.second)
     }
 
-    fun show(v: Volume) = show(v.level, v.top, v.muted, if (v.arc) SPEAKERS else "음량")
+    fun show(v: Volume) = show(v.level, v.top, v.muted, v.name)
 
     private fun show(level: Int, top: Int, muted: Boolean, label: String) {
         if (level == this.level && top == this.top && muted == this.muted && label == this.label) return
@@ -436,8 +486,8 @@ class VolumeView(c: Context, fonts: Fonts) : View(c) {
         contentDescription = if (muted) "$label, 음소거" else "$label, 음량 $level"
         animator?.cancel()
         animator = ValueAnimator.ofFloat(if (first) level.toFloat() else shown, level.toFloat()).apply {
-            duration = 260
-            interpolator = EASE
+            duration = 240
+            interpolator = DecelerateInterpolator()
             addUpdateListener { shown = it.animatedValue as Float; invalidate() }
             start()
         }
@@ -459,7 +509,7 @@ class VolumeView(c: Context, fonts: Fonts) : View(c) {
         c.drawLines(line(part, 1.075, 1.185), tick)
 
         number.color = if (muted) DIM else INK
-        centered(c, "${shown.roundToInt()}", 434f, number)
+        centered(c, "${counted(shown, level)}", 434f, number)
         centered(c, if (muted) "음소거" else label, 472f, small)
     }
 
@@ -507,11 +557,11 @@ class UnitView(c: Context, fonts: Fonts) : View(c) {
     fun show(v: Volume) {
         val first = now == null
         now = v
-        contentDescription = if (v.muted) "$SPEAKERS, 음소거" else "$SPEAKERS, 음량 ${v.level}"
+        contentDescription = if (v.muted) "${v.name}, 음소거" else "${v.name}, 음량 ${v.level}"
         animator?.cancel()
         animator = ValueAnimator.ofFloat(if (first) v.level.toFloat() else shown, v.level.toFloat()).apply {
-            duration = 220
-            interpolator = EASE
+            duration = 240
+            interpolator = DecelerateInterpolator()
             addUpdateListener { shown = it.animatedValue as Float; invalidate() }
             start()
         }
@@ -540,11 +590,11 @@ class UnitView(c: Context, fonts: Fonts) : View(c) {
         if (v.muted) {
             mute.setBounds((CX - 24).toInt(), (CY - 24).toInt(), (CX + 24).toInt(), (CY + 24).toInt()); mute.draw(c)
         } else {
-            val s = "${shown.roundToInt()}"
+            val s = "${counted(shown, v.level)}"
             number.getTextBounds(s, 0, s.length, box)
             c.drawText(s, CX - box.exactCenterX(), CY - box.exactCenterY(), number)
         }
-        c.drawTextOnPath(SPEAKERS, under, 0f, 0f, label) // only shown while the sound goes to them
+        c.drawTextOnPath(v.name, under, 0f, 0f, label)
     }
 
     private fun place(s: Shader) = s.setLocalMatrix(Matrix().apply { setScale(2 * CONE / on.width, 2 * CONE / on.width); postTranslate(CX - CONE, CY - CONE) })

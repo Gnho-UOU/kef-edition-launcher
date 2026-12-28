@@ -101,4 +101,15 @@ class LogicTest {
         assertTrue(coneLight(1f).alpha.all { it > .99f })
         assertEquals(0f, coneLight(.5f).alpha[0], 0f)
     }
+
+    @Test fun volumeGoesToTheGoalStepByStep() {
+        assertEquals(40, stepTo(38, 44)); assertEquals(36, stepTo(38, 30)); assertNull(stepTo(38, 38))
+        assertEquals(0, stepTo(1, 0)); assertNull(stepTo(37, 38)) // an odd rest would swing to and fro
+    }
+
+    @Test fun volumeNumberCountsAtOnce() {
+        assertEquals(listOf(39, 39, 40, 40), listOf(38f, 38.9f, 39f, 40f).map { counted(it, 40) })
+        assertEquals(listOf(37, 37, 36, 36), listOf(38f, 37.1f, 37f, 36f).map { counted(it, 36) })
+        assertEquals(0, counted(0f, 0))
+    }
 }

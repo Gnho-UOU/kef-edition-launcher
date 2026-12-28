@@ -42,12 +42,15 @@
 
 <table>
 <tr>
+<td colspan="2"><b>TV를 켤 때</b><br>동색 금속 로고가 어둠에서 나와 제자리로 올라가고, 유닛에 빛이 지나간 뒤 홈이 나타남<br><img src="docs/images/boot.webp" alt="부팅 영상"></td>
+</tr>
+<tr>
 <td width="50%"><b>홈</b><br>시계, 날씨, 인사말, 음량, 자주 쓰는 앱<br><img src="docs/images/home.jpg" alt="홈 화면"></td>
 <td width="50%"><b>재생 중</b><br>시계가 물러나고 제목·가수·시간이 들어옴<br><img src="docs/images/song.jpg" alt="재생 중 화면"></td>
 </tr>
 <tr>
 <td width="50%"><b>모든 앱</b><br>동색으로 맞춘 로고, 길게 누르면 홈에 고정<br><img src="docs/images/all-apps.jpg" alt="모든 앱"></td>
-<td width="50%"><b>켜질 때, 앱에서 돌아올 때</b><br>빛이 유닛을 훑고 지나간 뒤 화면이 나타남<br><img src="docs/images/intro.webp" alt="인트로"></td>
+<td width="50%"><b>앱에서 돌아올 때</b><br>빛이 유닛을 훑고 지나간 뒤 화면이 나타남<br><img src="docs/images/intro.webp" alt="인트로"></td>
 </tr>
 </table>
 
@@ -69,6 +72,8 @@
 
 ### 🔉 스피커 음량
 - ARC로 연결한 스피커는 TV가 음량 숫자를 보여 주지 않습니다. 홈에서는 유닛 옆 눈금으로, 다른 앱 위에서는 작은 유닛으로 보여 줍니다.
+- TV는 스피커에 '한 칸 올려, 한 칸 내려'만 보낼 수 있고, 0.3초 안에 누른 것은 하나로 합칩니다. 런처가 **누른 횟수만큼 목표 음량을 정하고** 스피커가 도착할 때까지 한 칸씩 맞추므로, 빠르게 눌러도 빠지지 않습니다.
+- 숫자는 누르는 즉시 1씩 셉니다. 켠 직후 스피커가 아직 연결되지 않았을 때도 같은 모양으로 나옵니다.
 
 <img src="docs/images/volume.jpg" alt="다른 앱 위에 뜨는 음량 표시" width="70%">
 
@@ -250,6 +255,7 @@ adb shell cmd package set-home-activity com.google.android.apps.tv.launcherx/.ho
 | 12-27 | 첫 화면: 3D 유닛, 시간대별 조명, 시계, 인사말, 날씨, 동색 로고. 기본 홈으로 적용 |
 | 12-28 | 스피커 음량 눈금과 다른 앱 위의 음량 표시, 시계와 인사말 새 디자인, 리모컨 바로가기 복구 |
 | 12-28 | 재생 중인 곡과 앨범, 저음에 맞춰 움직이는 원뿔 |
+| 12-28 | TV를 켤 때의 영상, 빠르게 눌러도 빠지지 않는 음량 |
 
 **아직 확인하지 않은 것**: 아침·낮·저녁 조명에서의 앨범 화면, YouTube Music.
 

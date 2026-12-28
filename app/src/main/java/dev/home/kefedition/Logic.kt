@@ -2,7 +2,9 @@ package dev.home.kefedition
 
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -163,6 +165,19 @@ fun copperLogo(src: IntArray, w: Int, h: Int): IntArray? {
 }
 
 class ConeLight(val at: FloatArray, val alpha: FloatArray)
+
+/** The KEF speakers move by this much for each step the TV asks for. */
+const val VOLUME_STEP = 2
+
+/** The next volume on the way from [level] to [goal], null once as near as steps can come. Only silence is worth a last short step. */
+fun stepTo(level: Int, goal: Int): Int? {
+    val way = goal - level
+    return if (way == 0 || abs(way) < VOLUME_STEP && goal != 0) null else level + way.coerceIn(-VOLUME_STEP, VOLUME_STEP)
+}
+
+/** The number to show while the needle is at [shown] on its way to [goal]: one by one, the first already as the needle leaves. */
+fun counted(shown: Float, goal: Int): Int =
+    if (goal > shown) (floor(shown).toInt() + 1).coerceAtMost(goal) else (ceil(shown).toInt() - 1).coerceAtLeast(goal)
 
 /** The light on the volume driver for a volume of 0 to 1, as stops around the circle, with a soft edge at both ends. */
 fun coneLight(volume: Float): ConeLight {

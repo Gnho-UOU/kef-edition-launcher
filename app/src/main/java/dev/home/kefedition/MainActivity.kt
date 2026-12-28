@@ -23,6 +23,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -67,7 +68,9 @@ class MainActivity : Activity() {
     private var apps = emptyList<App>()
     private var light: Light? = null
     private var greetingSlot = -1
-    private var introPending = false
+    private var woken = false // just powered on or out of sleep
+    private var wokenAt = 0L
+    private var film: FilmView? = null
     private var resumed = false
     private var introRunning = false
     private val songs by lazy { SongSource(this) { onSong() } }
@@ -85,8 +88,7 @@ class MainActivity : Activity() {
         super.onCreate(state)
         buildViews()
         val boot = Settings.Global.getInt(contentResolver, Settings.Global.BOOT_COUNT, 0)
-        // "am start ... --ez intro true" replays it without a reboot.
-        introPending = prefs.getInt("introBoot", -1) != boot || intent.getBooleanExtra("intro", false)
+        woken = prefs.getInt("introBoot", -1) != boot
         prefs.edit().putInt("introBoot", boot).apply()
 
         registerReceiver(onPackages, IntentFilter().apply {
@@ -94,12 +96,14 @@ class MainActivity : Activity() {
             addAction(Intent.ACTION_PACKAGE_CHANGED); addDataScheme("package")
         })
         registerReceiver(onScreenOff, IntentFilter(Intent.ACTION_SCREEN_OFF))
+        registerReceiver(onScreenOn, IntentFilter(Intent.ACTION_SCREEN_ON))
         loadApps()
     }
 
     override fun onDestroy() {
         unregisterReceiver(onPackages)
         unregisterReceiver(onScreenOff)
+        unregisterReceiver(onScreenOn)
         listOf(pictures, appList, net).forEach { it.shutdownNow() }
         super.onDestroy()
     }
@@ -113,6 +117,7 @@ class MainActivity : Activity() {
             addAction(WifiManager.RSSI_CHANGED_ACTION); addAction(WifiManager.NETWORK_STATE_CHANGED_ACTION)
         })
         registerReceiver(onVolume, volumeChanges())
+        VolumeService.onGoal = ::showVolume
         getSystemService(AudioManager::class.java).registerAudioDeviceCallback(onSpeakers, null)
         songs.start()
         song = songs.song()
@@ -130,6 +135,7 @@ class MainActivity : Activity() {
         unregisterReceiver(onTick)
         unregisterReceiver(onWifi)
         unregisterReceiver(onVolume)
+        VolumeService.onGoal = null
         getSystemService(AudioManager::class.java).unregisterAudioDeviceCallback(onSpeakers)
         songs.stop()
         songText.removeCallbacks(onSecond)
@@ -137,6 +143,7 @@ class MainActivity : Activity() {
         songText.removeCallbacks(coverLate)
         songMove?.cancel()
         coverRun++; coverShown = false; coverArt = null; cone.clear()
+        film = null
         stage.removeAllViews() // the light is played again on return, so the picture need not stay in memory
         super.onStop()
     }
@@ -150,8 +157,18 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent?) { // Home pressed while already here
         super.onNewIntent(intent)
+        // "am start -n dev.home.kefedition/.MainActivity --ez intro true" replays the film. Never add -S: it switches the volume service off.
+        if (intent?.getBooleanExtra("intro", false) == true) { woken = true; wokenAt = 0; playIntro() }
         closeAllApps()
         dock.getChildAt(0)?.requestFocus()
+    }
+
+    /** Any button ends the film. The volume buttons keep their work. */
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val playing = film ?: return super.dispatchKeyEvent(e)
+        if (e.keyCode in VOLUME_KEYS) return super.dispatchKeyEvent(e)
+        if (e.action == KeyEvent.ACTION_DOWN) playing.skip()
+        return true
     }
 
     @Deprecated("Deprecated in Java")
@@ -171,7 +188,8 @@ class MainActivity : Activity() {
         override fun onAudioDevicesRemoved(removed: Array<AudioDeviceInfo>) = showVolume()
     }
     private val onPackages = receiver { loadApps() }
-    private val onScreenOff = receiver { introPending = true }
+    private val onScreenOff = receiver { woken = true; wokenAt = 0 }
+    private val onScreenOn = receiver { wokenAt = SystemClock.elapsedRealtime() }
 
     // ---- layout
 
@@ -322,38 +340,58 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The light wakes up on the driver, then the interface follows: sooner when coming back from an app. */
+    /** After power-on or sleep the film, else the light waking up on the driver. The interface follows. */
     private fun playIntro() {
-        val uiDelay = if (introPending) 900L else 250L
         val run = ++introRun // leaving and coming back quickly starts it again
-        introPending = false
+        // Another app may have been in front after waking: then coming home later is an ordinary return.
+        val filmed = woken && (wokenAt == 0L || SystemClock.elapsedRealtime() - wokenAt < 15_000)
+        woken = false
         introRunning = true
-        val target = lightFor(LocalDateTime.now().hour)
-        light = target
-        noteDial()
         stage.removeAllViews()
         listOf(lead, songText, cone, played, volume, status, dock).forEach { it.animate().cancel(); it.alpha = 0f }
         lead.translationX = -28f
         songText.translationX = -28f
         dock.translationY = 34f
+        if (filmed) playFilm(run) else playSweep(run, 250)
+    }
+
+    /** The film has the sweep of light in it, made from the same pictures, and ends with driver and logo where the home screen has them. */
+    private fun playFilm(run: Int) {
+        light = null
+        noteDial() // the volume shows its own dial over the film
+        film = FilmView(this) { whole ->
+            film = null
+            if (run != introRun) return@FilmView
+            if (!whole) return@FilmView playSweep(run, 250) // skipped or not playable
+            showInterface(0)
+            read(run, imageOf(setLight())) { arrive(run, layer(it), 0) }
+        }.also { stage.addView(it, full()) }
+    }
+
+    private fun playSweep(run: Int, uiDelay: Long) {
+        val target = setLight()
         val sweep = SweepView(this)
         stage.addView(sweep, FrameLayout.LayoutParams(SweepView.W, SweepView.H).apply { leftMargin = SweepView.LEFT })
         showInterface(uiDelay)
-        fun read(id: Int, use: (Bitmap) -> Unit) = pictures.execute { // skipped once a newer run has started
-            if (run != introRun) return@execute
-            val b = decode(id)
-            runOnUiThread { if (run == introRun) use(b) }
-        }
-        SWEEP.forEachIndexed { i, id -> read(id) { sweep.add(i, it) } }
-        read(imageOf(target)) {
-            val v = layer(it)
-            val speed = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
-            val wait = sweep.startedAt + SweepView.MS - 350 - SystemClock.uptimeMillis()
-            v.postDelayed({
-                v.animate().alpha(1f).setDuration((800 / speed.coerceAtLeast(.1f)).toLong())
-                    .withEndAction { dropBelow(v); if (run == introRun) { introRunning = false; tick(); showCover() } }
-            }, wait.coerceAtLeast(0))
-        }
+        SWEEP.forEachIndexed { i, id -> read(run, id) { sweep.add(i, it) } }
+        read(run, imageOf(target)) { arrive(run, layer(it), sweep.startedAt + SweepView.MS - 350 - SystemClock.uptimeMillis()) }
+    }
+
+    private fun setLight() = lightFor(LocalDateTime.now().hour).also { light = it; noteDial() }
+
+    private fun read(run: Int, id: Int, use: (Bitmap) -> Unit) = pictures.execute { // skipped once a newer run has started
+        if (run != introRun) return@execute
+        val b = decode(id)
+        runOnUiThread { if (run == introRun) use(b) }
+    }
+
+    /** The picture of the home screen takes over from what plays below it. */
+    private fun arrive(run: Int, v: View, wait: Long) {
+        val speed = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        v.postDelayed({
+            v.animate().alpha(1f).setDuration((800 / speed.coerceAtLeast(.1f)).toLong())
+                .withEndAction { dropBelow(v); if (run == introRun) { introRunning = false; tick(); showCover() } }
+        }, wait.coerceAtLeast(0))
     }
 
     private fun showInterface(delay: Long) {
@@ -603,6 +641,7 @@ class MainActivity : Activity() {
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
         // This app, and TCL's "TCL Channel" tile: its package also handles a remote button, so it stays on but out of sight.
         val HIDDEN = setOf("dev.home.kefedition", "com.tcl.partnercustomizer")
+        val VOLUME_KEYS = setOf(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)
         val SWEEP = intArrayOf(
             R.drawable.sweep0, R.drawable.sweep1, R.drawable.sweep2, R.drawable.sweep3, R.drawable.sweep4, R.drawable.sweep5,
             R.drawable.sweep6, R.drawable.sweep7, R.drawable.sweep8, R.drawable.sweep9, R.drawable.sweep10, R.drawable.sweep11,
